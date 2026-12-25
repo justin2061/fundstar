@@ -1,18 +1,18 @@
 {
- "generated_at": "2026-12-24T10:29:03+08:00",
+ "generated_at": "2026-12-25T22:47:53+08:00",
  "license": "政府資料開放授權條款-第1版 https://data.gov.tw/license",
  "tables": {
   "nav_offshore": {
-   "rows": 178103,
+   "rows": 184172,
    "classes": 6090,
    "min": "2026-11-09",
-   "max": "2026-12-21"
+   "max": "2026-12-22"
   },
   "nav_domestic": {
-   "rows": 118209,
+   "rows": 118243,
    "classes": 4336,
    "min": "2026-11-13",
-   "max": "2026-12-23"
+   "max": "2026-12-24"
   },
   "div_offshore": {
    "rows": 11331,
@@ -24,7 +24,7 @@
    "rows": 5328,
    "classes": 5328,
    "min": "2026-11-19",
-   "max": "2026-12-23"
+   "max": "2026-12-24"
   }
  }
 }
