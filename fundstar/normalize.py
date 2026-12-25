@@ -11,6 +11,7 @@ import csv
 import datetime as dt
 import io
 import json
+import logging
 
 MISSING = {"", "N/A", "NA", "-", "--", "null", "None"}
 
@@ -120,8 +121,19 @@ def domestic_nav_rows(payload: bytes) -> list[dict]:
     except UnicodeDecodeError:
         text = payload.decode("big5", errors="replace")
     rows = []
-    for r in csv.DictReader(io.StringIO(text)):
+    reader = csv.DictReader(io.StringIO(text))
+    if not {"基金統編", "日期", "基金淨值"}.issubset(
+        {clean_key(k) for k in (reader.fieldnames or [])}
+    ):
+        raise ValueError("domestic NAV CSV is missing required columns")
+    skipped_asterisk = 0
+    for r in reader:
         r = {clean_key(k): clean_val(v) for k, v in r.items() if k}
+        # 國內淨值實際出現的單一 * 不是數值；保留前次有效報價及日期。
+        # 僅接受此精確標記，不改共用浮點轉換，也不吞掉其他異常值。
+        if r.get("基金淨值") == "*":
+            skipped_asterisk += 1
+            continue
         rows.append({
             "market": "domestic",
             "class_id": r.get("基金統編"),
@@ -134,7 +146,15 @@ def domestic_nav_rows(payload: bytes) -> list[dict]:
             "type_code": r.get("類型代號"),
             "ticker": r.get("受益憑證代號"),
         })
-    return [r for r in rows if r["class_id"] and r["date"] and r["nav"] is not None]
+    valid = [r for r in rows if r["class_id"] and r["date"] and r["nav"] is not None]
+    if skipped_asterisk:
+        logging.getLogger(__name__).warning(
+            "domestic NAV: skipped %d exact '*' marker(s); %d valid row(s)",
+            skipped_asterisk, len(valid),
+        )
+    if not valid:
+        raise ValueError("domestic NAV CSV contains no valid rows")
+    return valid
 
 
 PARSERS = {
