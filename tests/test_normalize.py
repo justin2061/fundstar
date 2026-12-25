@@ -43,3 +43,30 @@ def test_domestic_csv():
 def test_to_date_invalid():
     assert n.to_date("2026131") is None
     assert n.to_date("N/A") is None
+
+
+def test_domestic_exact_asterisk_is_missing_only_in_nav(caplog):
+    import pytest
+
+    payload = ("基金統編,日期,基金淨值,基金名稱\n"
+               "A,20261224, *,Missing\n"
+               "B,20261224,12.50,*\n").encode()
+    got = n.domestic_nav_rows(payload)
+    assert [(r["class_id"], r["nav"], r["name"]) for r in got] == [
+        ("B", 12.5, "*")
+    ]
+    assert "skipped 1 exact '*' marker(s); 1 valid row(s)" in caplog.text
+    for corrupt in ("abc", "12.5*", "**"):
+        with pytest.raises(ValueError):
+            n.domestic_nav_rows(f"基金統編,日期,基金淨值\nA,20261224,{corrupt}\n".encode())
+    with pytest.raises(ValueError):
+        n.to_float("*")
+
+
+def test_domestic_missing_header_and_empty_valid_batch():
+    import pytest
+
+    with pytest.raises(ValueError, match="missing required columns"):
+        n.domestic_nav_rows("基金統編,日期,錯誤淨值\nA,20261224,1\n".encode())
+    with pytest.raises(ValueError, match="no valid rows"):
+        n.domestic_nav_rows("基金統編,日期,基金淨值\nA,20261224,*\n".encode())
