@@ -74,7 +74,7 @@ def test_build_site(tmp_path):
     dh = (out / "dividends.html").read_text(encoding="utf-8")
     assert "1 次（100.0%）有部分來自本金" in dh
     sm = (out / "sitemap.xml").read_text(encoding="utf-8")
-    assert sm.count("<url>") == 6 + 5 and "f/o-A1.html" in sm
+    assert sm.count("<url>") == 10 + 5 and "f/o-A1.html" in sm
     assert '<link rel="canonical" href="https://justin2061.github.io/fundstar/f/o-A1.html">' in a1
     idx_html = (out / "index.html").read_text(encoding="utf-8")
     assert 'name="google-site-verification" content="-coTQv5x28CYw41QMGWoPQN2ifR6Fz_VqIQI1XwsEXo"' in idx_html
@@ -86,3 +86,78 @@ def test_build_site(tmp_path):
 def test_chart_needs_enough_points():
     assert "資料不足" in site.svg_chart([("2026-01-01", 1.0)] * 3, "x")
     assert "<svg" in site.svg_chart([(f"2026-01-{i:02d}", 1.0 + i) for i in range(1, 25)], "x")
+
+
+def test_pilot_selection_and_static_guide(tmp_path):
+    # Eligibility is per-market date, not newest data across every fund.
+    r = {"id": "o-A1", "market": "offshore", "name": "測試", "company": "測試", "currency": "美元",
+         "n_nav": 25, "latest_nav": 10.0, "latest_date": "2026-12-22", "first_date": "2026-11-16",
+         "risk": "RR2", "div": {"n_with_source": 2, "first_ex": "2026-11-30", "last_ex": "2026-12-21"}}
+    good = [dict(r, id=f"o-{i}") for i in range(120)]
+    bad = [dict(r, id="o-stale", latest_date="2026-12-10"), dict(r, id="o-missing", div=None),
+           dict(r, id="o-short", n_nav=19), dict(r, id="o-unknown", currency="資料不足")]
+    selected = site.pilot_records(good + bad)
+    assert len(selected) == 100
+    assert {item["id"] for item in selected} == {item["id"] for item in site.pilot_records(list(reversed(good + bad)))}
+    assert not ({item["id"] for item in selected} & {item["id"] for item in bad})
+    body = site.guide_body(selected)
+    assert "不是熱門排行" in body and "配息來源" in body and 'href="f/o-' in body
+    out = tmp_path / "_site"
+    site.build_site(_curated(tmp_path), out)
+    for p in ("fund-guide.html", *site.GUIDES):
+        assert (out / p).exists()
+        assert p in (out / "sitemap.xml").read_text(encoding="utf-8")
+    assert "fund-guide.html" in (out / "index.html").read_text(encoding="utf-8")
+    assert json.loads((out / "data/seo-pilot.json").read_text(encoding="utf-8"))["ids"] == []
+
+
+def test_pilot_fund_html_and_full_sitemap(tmp_path):
+    cur = _curated(tmp_path)
+    store.merge(cur, "nav_offshore", [{"market": "offshore", "class_id": "A1",
+        "date": "2026-11-09", "nav": 10.5, "currency": "USD",
+        "name": "測試全球收益基金-美元A配息", "isin": "LU1"}])
+    out = tmp_path / "_site"
+    site.build_site(cur, out, cohort_ids=["o-A1", "o-A2", "o-not-present"])
+    ids = json.loads((out / "data/seo-pilot.json").read_text(encoding="utf-8"))["ids"]
+    assert ids == ["o-A1"]
+    m = json.loads((out / "data/seo-pilot.json").read_text(encoding="utf-8"))
+    assert m["initial_ids"] == ["o-A1", "o-A2", "o-not-present"]
+    assert m["missing_ids"] == ["o-not-present"] and m["ineligible_ids"] == ["o-A2"]
+    guide = (out / "fund-guide.html").read_text(encoding="utf-8")
+    assert 'href="f/o-A1.html"' in guide and "2026-11-09" in guide
+    fund = (out / "f/o-A1.html").read_text(encoding="utf-8")
+    assert "最新淨值、配息來源｜基金白話通" in fund and "2026-11-09" in fund
+    assert "來源：臺灣集中保管結算所" in fund
+    assert '<link rel="canonical" href="https://justin2061.github.io/fundstar/f/o-A1.html">' in fund
+    sm = (out / "sitemap.xml").read_text(encoding="utf-8")
+    for id in ("o-A1", "o-A2", "d-D1B", "d-D2", "d-D3"):
+        assert f"f/{id}.html" in sm
+    assert "noindex" not in fund
+
+def test_reserved_characters_in_fund_id(tmp_path):
+    cur = _curated(tmp_path)
+    navs = [{"market": "offshore", "class_id": "X#01", "date": f"2026-11-{d:02d}",
+             "nav": 10.0, "currency": "USD", "name": "測試全球收益基金-美元A配息",
+             "isin": "X"} for d in range(1, 25)]
+    store.merge(cur, "nav_offshore", navs)
+    out = tmp_path / "_site"
+    site.build_site(cur, out)
+    path = out / "f/o-X#01.html"
+    assert path.exists()
+    html = path.read_text(encoding="utf-8")
+    assert "f/o-X%2301.html" in html and "ids=o-X%2301" in html
+    assert "o-X%252301" not in html
+    assert "f/o-X%2301.html" in (out / "sitemap.xml").read_text(encoding="utf-8")
+
+
+def test_fixed_cohort_does_not_replace_ineligible():
+    r = {"id": "old", "market": "domestic", "name": "測試", "company": "測試",
+         "currency": "美元", "n_nav": 25, "latest_nav": 10.0,
+         "latest_date": "2026-12-10", "type": "股票型"}
+    recent = dict(r, id="new", latest_date="2026-12-22")
+    assert site.pilot_records([r, recent], ["old"]) == []
+    assert site.pilot_records([recent], ["missing"]) == []
+    assert site.pilot_records([recent], ["new"]) == [recent]
+    manifest = json.loads((site.ASSET_DIR / "seo-cohort-v1.json").read_text(encoding="utf-8"))
+    assert len(set(manifest["ids"])) == len(manifest["ids"]) == 100
+    assert sum(id.startswith("o-") for id in manifest["ids"]) == 70
