@@ -10,10 +10,12 @@ import datetime as dt
 import html
 import json
 import math
+import hashlib
 import os
 import pathlib
 import shutil
 from collections import defaultdict
+from urllib.parse import quote
 
 from . import returns, sources, textutil
 
@@ -173,8 +175,8 @@ def _strip_ascii(s: str) -> str:
 
 LOOKALIKE_MIN_LEN = 5
 GROUP_NOTE = {
-    "domestic": "依基金統編判斷為同一檔基金。",
-    "offshore": "依整檔基金規模與管理機構判斷為同一檔基金；沒有基本資料的級別依名稱判斷。",
+    "domestic": "依基金統編推定；請以官方文件確認。",
+    "offshore": "依整檔基金規模與管理機構推定，缺基本資料時依名稱推定；並非已驗證同基金，請以官方文件確認。",
 }
 
 
@@ -285,7 +287,7 @@ def page(title: str, body: str, depth: int = 0, desc: str = "", path: str = "",
 <body><header class="top"><a class="brand" href="{up}index.html">基金白話通</a>
 <nav><a href="{up}index.html">搜尋</a><a href="{up}compare.html">比較</a>
 <a href="{up}dividends.html">配息真相</a><a href="{up}fees.html">費用試算</a>
-<a href="{up}glossary.html">名詞小辭典</a><a href="{up}about.html">資料來源</a></nav></header>
+<a href="{up}fund-guide.html">基金查詢指南</a><a href="{up}glossary.html">名詞小辭典</a><a href="{up}about.html">資料來源</a></nav></header>
 <main>{body}</main>
 <footer class="disclaimer"><p>{e(DISCLAIMER)}</p></footer></body></html>
 """
@@ -297,13 +299,18 @@ def row(label: str, value: str, explain: str, meta: str = "") -> str:
             f'<div class="explain">{e(explain)}</div>{m}</div>')
 
 
-def fund_page(r: dict, by_id: dict) -> str:
+def fund_page(r: dict, by_id: dict, pilot: bool = False) -> str:
     src = f"來源：{r['source']}"
     cur = r["currency"] + ("（避險級別）" if r["hedged"] else "")
     parts = [f'<h1>{e(r["name"] or r["class_id"])}</h1>',
              f'<p class="sub">{"境外基金" if r["market"] == "offshore" else "境內基金"}・'
              f'{e(cur)}計價・{e(r["company_label"])}：{e(r.get("company") or "資料不足")}</p>',
-             f'<p><a class="btn" href="../compare.html?ids={e(r["id"])}">加入比較</a></p>']
+             f'<p><a class="btn" href="../compare.html?ids={e(quote(r["id"], safe=""))}">加入比較</a></p>']
+
+    if pilot:
+        parts.append(f'<p class="meta">最新淨值：{num(r["latest_nav"])} {e(r["currency"])}（{r["latest_date"]}）。'
+                     f'已累積 {r["n_nav"]} 個淨值日，{e(r["first_date"])} 至 {e(r["latest_date"])}。'
+                     f'來源：{e(r["source"])}。<a href="../fund-guide.html">基金查詢指南</a></p>')
 
     # 這是什麼級別
     cls = []
@@ -315,7 +322,7 @@ def fund_page(r: dict, by_id: dict) -> str:
     elif r["has_div_record"]:
         cls.append("這個級別有配息紀錄。")
     if r["siblings"]:
-        cls.append(f"同一檔基金還有其他 {len(r['siblings'])} 個級別，列在本頁下方。")
+        cls.append(f"依公開欄位推定可能相關的 {len(r['siblings'])} 個級別，列在本頁下方；請以官方文件確認。")
     parts.append('<section><h2>這是什麼級別</h2><ul>' + "".join(f"<li>{e(x)}</li>" for x in cls) + "</ul></section>")
 
     # 基本資料
@@ -398,11 +405,11 @@ def fund_page(r: dict, by_id: dict) -> str:
 
     # 同基金其他級別 / 名稱相近
     if r["siblings"]:
-        items = "".join(f'<li><a href="{e(s)}.html">{e(by_id[s]["name"])}</a>（{e(by_id[s]["currency"])}）</li>'
+        items = "".join(f'<li><a href="{e(quote(s, safe=""))}.html">{e(by_id[s]["name"])}</a>（{e(by_id[s]["currency"])}）</li>'
                         for s in r["siblings"] if s in by_id)
-        parts.append(f'<section><h2>同一基金的其他級別</h2><p class="meta">{e(GROUP_NOTE[r["market"]])}</p><ul>{items}</ul></section>')
+        parts.append(f'<section><h2>可能屬同一基金的其他級別</h2><p class="meta">{e(GROUP_NOTE[r["market"]])}</p><ul>{items}</ul></section>')
     if r["lookalikes"]:
-        items = "".join(f'<li><a href="{e(s)}.html">{e(by_id[s]["name"])}</a></li>'
+        items = "".join(f'<li><a href="{e(quote(s, safe=""))}.html">{e(by_id[s]["name"])}</a></li>'
                         for s in r["lookalikes"] if s in by_id)
         parts.append('<section class="warn"><h2>注意：名稱相近、但可能是不同基金</h2>'
                      f"<p>下面這些基金名稱和本基金很像，投資內容可能不同，查詢時請確認全名。</p><ul>{items}</ul></section>")
@@ -410,11 +417,15 @@ def fund_page(r: dict, by_id: dict) -> str:
     if r["risk"]:
         bits.append(f"風險等級 {r['risk']}")
     if r["div"] and r["div"]["n_with_source"]:
-        bits.append(f"近期 {r['div']['n_with_source']} 次配息中 {r['div']['n_principal']} 次含本金")
+        bits.append(f"資料期間有標示來源的 {r['div']['n_with_source']} 次配息中 {r['div']['n_principal']} 次含本金")
     desc = f"{r['name']}：" + "、".join(bits) + "。用白話說明這檔基金的級別、配息來源與風險。"
     name = r["name"] or r["class_id"]
-    return page(name, "".join(parts), depth=1, desc=desc, path=f"f/{r['id']}.html",
-                full_title=f"{name}｜淨值、配息與風險白話說明｜基金白話通")
+    title_fields = "淨值、配息與風險白話說明"
+    if pilot:
+        title_fields = "最新淨值、配息來源" if r["div"] and r["div"]["n_with_source"] else "最新淨值、級別資料"
+        desc = f"{name}：" + "、".join(bits) + f"。已累積 {r['n_nav']} 個淨值日；來源：{r['source']}。"
+    return page(name, "".join(parts), depth=1, desc=desc, path=f"f/{quote(r['id'], safe='')}.html",
+                full_title=f"{name}｜{title_fields}｜基金白話通")
 
 
 # ---------------------------------------------------------------- 匯出
@@ -443,6 +454,67 @@ def fund_json(r: dict) -> dict:
     return out
 
 
+# Pilot cohort, not a ranking or demand estimate. Stable hash avoids favouring a provider.
+PILOT_LIMIT = 100
+GUIDES = {
+    "guide-dividend-source.html": ("基金配息含本金是什麼意思？", "看懂配息來源欄位及資料缺口。"),
+    "guide-share-classes.html": ("累積型與配息型基金有何不同？", "比較同基金級別的現金流、幣別與避險差異。"),
+    "guide-nav-date.html": ("基金最新淨值是哪一天？", "理解淨值日期、資料更新時間與交易價格的區別。"),
+}
+
+
+def pilot_records(recs: list[dict]) -> list[dict]:
+    latest = {m: max((r["latest_date"] for r in recs if r["market"] == m), default=None)
+              for m in ("domestic", "offshore")}
+    groups = {"offshore": [], "domestic": []}
+    for r in recs:
+        if (not r.get("name") or not r.get("company") or not r.get("currency")
+                or r["currency"] == "資料不足" or r["n_nav"] < 20
+                or not math.isfinite(r["latest_nav"]) or r["latest_nav"] <= 0):
+            continue
+        age = (dt.date.fromisoformat(latest[r["market"]]) - dt.date.fromisoformat(r["latest_date"])).days
+        if age > 7:
+            continue
+        if r["market"] == "offshore" and not (r.get("risk") and r.get("div") and r["div"]["n_with_source"]):
+            continue
+        if r["market"] == "domestic" and not r.get("type"):
+            continue
+        groups[r["market"]].append(r)
+    key = lambda r: (hashlib.sha256(r["id"].encode()).hexdigest(), r["id"])
+    offshore = sorted(groups["offshore"], key=key)
+    domestic = sorted(groups["domestic"], key=key)
+    selected = offshore[:70] + domestic[:30]
+    extras = sorted(offshore[70:] + domestic[30:], key=key)
+    return selected + extras[:PILOT_LIMIT - len(selected)]
+
+
+def guide_body(pilot: list[dict]) -> str:
+    intro = (
+        '<h1>基金查詢指南</h1><p>用官方開放資料查找淨值、級別與配息來源。</p>'
+        '<p>以下為資料品質試行名單，不是熱門排行或推薦；依級別代碼穩定排序，'
+        '只有符合資料完整性與相對日期條件才列入。資料日期接近同市場最新紀錄不代表即時更新。'
+        '完整基金仍可用<a href="index.html">搜尋工具</a>查詢。</p>'
+        '<h2>三個先弄懂的問題</h2><ul>'
+        + "".join(f'<li><a href="{path}">{e(title)}</a>：{e(desc)}</li>' for path, (title, desc) in GUIDES.items())
+        + '</ul>'
+    )
+    for market, label in (("offshore", "境外基金配息來源"), ("domestic", "境內基金淨值與級別")):
+        rows = [r for r in pilot if r["market"] == market]
+        intro += f'<h2>{label}（{len(rows)} 個級別）</h2>'
+        if not rows:
+            intro += '<p>暫無符合試行條件的資料，請使用完整搜尋。</p>'
+            continue
+        intro += '<ul>'
+        for r in rows:
+            detail = f'淨值 {num(r["latest_nav"])} {e(r["currency"])}（{r["latest_date"]}）；{r["n_nav"]} 個淨值日'
+            if market == "offshore":
+                d = r["div"]
+                detail += f'；資料期間 {d["first_ex"]} 至 {d["last_ex"]}，{d["n_with_source"]} 次配息有來源標示'
+            intro += f'<li><a href="f/{e(quote(r["id"], safe=""))}.html">{e(r["name"])}</a> — {detail}</li>'
+        intro += '</ul>'
+    return intro + '<p><a href="about.html">資料來源及限制</a></p>'
+
+
 def build_site(curated: pathlib.Path, out: pathlib.Path, generated_at: str | None = None) -> dict:
     data = load(curated)
     recs = []
@@ -452,6 +524,8 @@ def build_site(curated: pathlib.Path, out: pathlib.Path, generated_at: str | Non
         recs.append(r)
     link_names(recs)
     by_id = {r["id"]: r for r in recs}
+    pilot = pilot_records(recs)
+    pilot_ids = {r["id"] for r in pilot}
 
     if out.exists():
         shutil.rmtree(out)
@@ -469,6 +543,13 @@ def build_site(curated: pathlib.Path, out: pathlib.Path, generated_at: str | Non
         body = (ASSET_DIR / name).read_text(encoding="utf-8")
         path = "" if name == "index.html" else name
         (out / name).write_text(page(title, body, desc=desc, path=path), encoding="utf-8")
+    for name, (title, desc) in GUIDES.items():
+        body = (ASSET_DIR / name).read_text(encoding="utf-8")
+        (out / name).write_text(page(title, body, desc=desc, path=name), encoding="utf-8")
+    (out / "fund-guide.html").write_text(page("基金查詢指南", guide_body(pilot),
+        desc="查看有淨值資料的基金級別與配息來源，並學習正確查詢方式。", path="fund-guide.html"), encoding="utf-8")
+    (out / "data" / "seo-pilot.json").write_text(json.dumps({"cohort": "provisional-quality-v1",
+        "ids": sorted(pilot_ids)}, ensure_ascii=False), encoding="utf-8")
     stats, drows = dividend_stats(recs, data)
     (out / "dividends.html").write_text(page(
         "配息真相", dividends_body(stats), path="dividends.html",
@@ -479,7 +560,7 @@ def build_site(curated: pathlib.Path, out: pathlib.Path, generated_at: str | Non
                    default=_json_default), encoding="utf-8")
 
     for r in recs:
-        (out / "f" / f"{r['id']}.html").write_text(fund_page(r, by_id), encoding="utf-8")
+        (out / "f" / f"{r['id']}.html").write_text(fund_page(r, by_id, pilot=r["id"] in pilot_ids), encoding="utf-8")
         (out / "data" / "f" / f"{r['id']}.json").write_text(
             json.dumps(fund_json(r), ensure_ascii=False, separators=(",", ":"), default=_json_default),
             encoding="utf-8")
@@ -494,7 +575,7 @@ def build_site(curated: pathlib.Path, out: pathlib.Path, generated_at: str | Non
         json.dumps({"meta": meta, "funds": [index_entry(r) for r in recs]}, ensure_ascii=False,
                    separators=(",", ":"), default=_json_default), encoding="utf-8")
     meta["sitemap_urls"] = write_sitemap(out, recs, ["", "compare.html", "dividends.html", "fees.html",
-                                                     "glossary.html", "about.html"],
+                                                     "glossary.html", "about.html", "fund-guide.html", *GUIDES],
                                          dt.datetime.now(sources.TZ_TAIPEI).date().isoformat())
     meta["dividend_stats"] = {k: stats[k] for k in ("records", "with_source", "principal_any")}
     (out / ".nojekyll").write_text("")
@@ -562,7 +643,7 @@ def dividends_body(stats: dict) -> str:
 
 def write_sitemap(out: pathlib.Path, recs: list[dict], static_pages: list[str], today: str) -> int:
     urls = [(p, today) for p in static_pages]
-    urls += [(f"f/{r['id']}.html", r["latest_date"]) for r in recs]
+    urls += [(f"f/{quote(r['id'], safe='')}.html", r["latest_date"]) for r in recs]
     body = "".join(f"<url><loc>{e(SITE_URL + p)}</loc><lastmod>{d}</lastmod></url>" for p, d in urls)
     (out / "sitemap.xml").write_text(
         '<?xml version="1.0" encoding="UTF-8"?>\n'
