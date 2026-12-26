@@ -463,7 +463,7 @@ GUIDES = {
 }
 
 
-def pilot_records(recs: list[dict]) -> list[dict]:
+def pilot_records(recs: list[dict], pinned_ids: list[str] | None = None) -> list[dict]:
     latest = {m: max((r["latest_date"] for r in recs if r["market"] == m), default=None)
               for m in ("domestic", "offshore")}
     groups = {"offshore": [], "domestic": []}
@@ -483,6 +483,9 @@ def pilot_records(recs: list[dict]) -> list[dict]:
     key = lambda r: (hashlib.sha256(r["id"].encode()).hexdigest(), r["id"])
     offshore = sorted(groups["offshore"], key=key)
     domestic = sorted(groups["domestic"], key=key)
+    if pinned_ids is not None:
+        eligible = {r["id"]: r for r in offshore + domestic}
+        return [eligible[id] for id in pinned_ids if id in eligible]
     selected = offshore[:70] + domestic[:30]
     extras = sorted(offshore[70:] + domestic[30:], key=key)
     return selected + extras[:PILOT_LIMIT - len(selected)]
@@ -491,8 +494,8 @@ def pilot_records(recs: list[dict]) -> list[dict]:
 def guide_body(pilot: list[dict]) -> str:
     intro = (
         '<h1>基金查詢指南</h1><p>用官方開放資料查找淨值、級別與配息來源。</p>'
-        '<p>以下為資料品質試行名單，不是熱門排行或推薦；依級別代碼穩定排序，'
-        '只有符合資料完整性與相對日期條件才列入。資料日期接近同市場最新紀錄不代表即時更新。'
+        '<p>以下為固定的資料品質試行名單，不是熱門排行或推薦；每日核對資料條件，'
+        '不符條件暫不展示，不另補其他級別。資料日期接近同市場最新紀錄不代表即時更新。'
         '完整基金仍可用<a href="index.html">搜尋工具</a>查詢。</p>'
         '<h2>三個先弄懂的問題</h2><ul>'
         + "".join(f'<li><a href="{path}">{e(title)}</a>：{e(desc)}</li>' for path, (title, desc) in GUIDES.items())
@@ -515,7 +518,8 @@ def guide_body(pilot: list[dict]) -> str:
     return intro + '<p><a href="about.html">資料來源及限制</a></p>'
 
 
-def build_site(curated: pathlib.Path, out: pathlib.Path, generated_at: str | None = None) -> dict:
+def build_site(curated: pathlib.Path, out: pathlib.Path, generated_at: str | None = None,
+               cohort_ids: list[str] | None = None) -> dict:
     data = load(curated)
     recs = []
     for key in sorted(data["meta"]):
@@ -524,8 +528,14 @@ def build_site(curated: pathlib.Path, out: pathlib.Path, generated_at: str | Non
         recs.append(r)
     link_names(recs)
     by_id = {r["id"]: r for r in recs}
-    pilot = pilot_records(recs)
+    if cohort_ids is None:
+        cohort_ids = json.loads((ASSET_DIR / "seo-cohort-v1.json").read_text(encoding="utf-8"))["ids"]
+    if len(cohort_ids) != len(set(cohort_ids)) or len(cohort_ids) > PILOT_LIMIT:
+        raise ValueError("Invalid SEO pilot cohort")
+    pilot = pilot_records(recs, cohort_ids)
     pilot_ids = {r["id"] for r in pilot}
+    missing_ids = set(cohort_ids) - set(by_id)
+    ineligible_ids = set(cohort_ids) - pilot_ids - missing_ids
 
     if out.exists():
         shutil.rmtree(out)
@@ -549,7 +559,8 @@ def build_site(curated: pathlib.Path, out: pathlib.Path, generated_at: str | Non
     (out / "fund-guide.html").write_text(page("基金查詢指南", guide_body(pilot),
         desc="查看有淨值資料的基金級別與配息來源，並學習正確查詢方式。", path="fund-guide.html"), encoding="utf-8")
     (out / "data" / "seo-pilot.json").write_text(json.dumps({"cohort": "provisional-quality-v1",
-        "ids": sorted(pilot_ids)}, ensure_ascii=False), encoding="utf-8")
+        "initial_ids": sorted(cohort_ids), "ids": sorted(pilot_ids),
+        "missing_ids": sorted(missing_ids), "ineligible_ids": sorted(ineligible_ids)}, ensure_ascii=False), encoding="utf-8")
     stats, drows = dividend_stats(recs, data)
     (out / "dividends.html").write_text(page(
         "配息真相", dividends_body(stats), path="dividends.html",

@@ -117,9 +117,12 @@ def test_pilot_fund_html_and_full_sitemap(tmp_path):
         "date": "2026-11-09", "nav": 10.5, "currency": "USD",
         "name": "測試全球收益基金-美元A配息", "isin": "LU1"}])
     out = tmp_path / "_site"
-    site.build_site(cur, out)
+    site.build_site(cur, out, cohort_ids=["o-A1", "o-A2", "o-not-present"])
     ids = json.loads((out / "data/seo-pilot.json").read_text(encoding="utf-8"))["ids"]
     assert ids == ["o-A1"]
+    m = json.loads((out / "data/seo-pilot.json").read_text(encoding="utf-8"))
+    assert m["initial_ids"] == ["o-A1", "o-A2", "o-not-present"]
+    assert m["missing_ids"] == ["o-not-present"] and m["ineligible_ids"] == ["o-A2"]
     guide = (out / "fund-guide.html").read_text(encoding="utf-8")
     assert 'href="f/o-A1.html"' in guide and "2026-11-09" in guide
     fund = (out / "f/o-A1.html").read_text(encoding="utf-8")
@@ -145,3 +148,16 @@ def test_reserved_characters_in_fund_id(tmp_path):
     assert "f/o-X%2301.html" in html and "ids=o-X%2301" in html
     assert "o-X%252301" not in html
     assert "f/o-X%2301.html" in (out / "sitemap.xml").read_text(encoding="utf-8")
+
+
+def test_fixed_cohort_does_not_replace_ineligible():
+    r = {"id": "old", "market": "domestic", "name": "測試", "company": "測試",
+         "currency": "美元", "n_nav": 25, "latest_nav": 10.0,
+         "latest_date": "2026-12-10", "type": "股票型"}
+    recent = dict(r, id="new", latest_date="2026-12-22")
+    assert site.pilot_records([r, recent], ["old"]) == []
+    assert site.pilot_records([recent], ["missing"]) == []
+    assert site.pilot_records([recent], ["new"]) == [recent]
+    manifest = json.loads((site.ASSET_DIR / "seo-cohort-v1.json").read_text(encoding="utf-8"))
+    assert len(set(manifest["ids"])) == len(manifest["ids"]) == 100
+    assert sum(id.startswith("o-") for id in manifest["ids"]) == 70
